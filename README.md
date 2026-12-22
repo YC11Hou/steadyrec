@@ -15,7 +15,7 @@ $ steadyrec stop
 
 ## 1. Install
 
-You need a Mac with Apple silicon and macOS 14.4 or later.
+You need a Mac with Apple silicon and macOS 14.4 or later. Tested on macOS 15, 26 and 27; macOS 14 should work but has not been tested.
 
 ```bash
 xcode-select --install        # Swift compiler, skip if you have Xcode

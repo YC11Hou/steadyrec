@@ -631,7 +631,7 @@ func spawnSelf(_ mode: String, disclaim: Bool) -> pid_t {
     posix_spawn_file_actions_addopen(&fa, 1, log, O_WRONLY | O_CREAT | O_APPEND, 0o644)
     posix_spawn_file_actions_adddup2(&fa, 1, 2)
     let exe = Bundle.main.executablePath ?? CommandLine.arguments[0]
-    let args = [exe, mode].map { strdup($0) } + [nil]
+    let args: [UnsafeMutablePointer<CChar>?] = [strdup(exe), strdup(mode), nil]
     var pid: pid_t = 0
     let rc = posix_spawn(&pid, exe, &fa, &attr, args, environ)
     args.forEach { free($0) }
