@@ -13,11 +13,11 @@ $ steadyrec stop
 
 ![Timeline of a 54-second test. SteadyRec follows every microphone switch; screencapture stays on the first microphone.](docs/switching.svg)
 
-<sub>Measured on macOS 27.0.1 with loopback devices as microphones. With the lid closed, the built-in microphone is off, so SteadyRec stayed on mic A. Details in [Measured](#4-measured).</sub>
+`screencapture -v -g` is the recorder built into macOS. The test used virtual audio devices as microphones on macOS 27.0.1. SteadyRec left mic C about a second early because the app using it had closed it, and it stayed on mic A while the lid was closed because the built-in microphone is off then. Full results are in [Measured](#4-measured).
 
 ## 1. Install
 
-You need a Mac with Apple silicon and macOS 14.4 or later. Recording is tested on macOS 27. Every change is also built and checked on macOS 15 and 26, without a real recording. macOS 14 is untested.
+You need a Mac with Apple silicon, macOS 14.4 or later, and [Homebrew](https://brew.sh). Recording is tested on macOS 27. Every change is also built and checked on macOS 15 and 26, without a real recording. The build targets macOS 14.4, but macOS 14 itself is untested.
 
 ```bash
 xcode-select --install        # Swift compiler, skip if you have Xcode
@@ -80,14 +80,14 @@ Existing files are never overwritten. If the name is taken, the time is added.
 | All CPU cores busy | 98.7% | 0 ms | 91.7% ¹ | 100% |
 | Switch mics every 0.8 s | not measured | 0 ms | 100% | not measured |
 
-¹ The player went silent for 1.0 second each time the output changed. The loopback device shows the same pause, so it is not a gap in the recording.
+¹ The player went silent for 1.0 second each time the output changed. A copy taken straight from the output device shows the same pause, so it is not a gap in the recording.
 
 How to read it:
 
 1. The first 0.6 seconds after each switch are left out of the percentages. Below 100% means the old microphone was still being recorded while the new one started. For mic C it also includes the last second, when the app had already let go of it.
 2. `screencapture` had no silence either: it kept recording mic A, whatever was selected.
 3. SteadyRec used 4.2% of one CPU core on average, 9.1% at most, not counting the encoding macOS does in hardware.
-4. The microphones here are loopback devices. The test does not cover unplugging a real headset or losing a Bluetooth connection.
+4. The microphones here are virtual loopback devices, which play a tone back as if it were your voice. The test does not cover unplugging a real headset or losing a Bluetooth connection.
 
 ## 5. Settings
 
