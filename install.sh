@@ -20,7 +20,10 @@ if [ ! -x "$BIN" ] || [ "$(cat build/source.sha256 2>/dev/null)" != "$SUM" ]; th
   recorder/build.sh
   echo "$SUM" > build/source.sha256
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$PWD/build/SteadyRec.app" || true
-  for service in ScreenCapture Microphone; do tccutil reset "$service" io.github.yc11hou.steadyrec >/dev/null 2>&1 || true; done
+  for service in ScreenCapture Microphone; do
+    tccutil reset "$service" io.github.yc11hou.steadyrec >/dev/null 2>&1 ||
+      echo "could not clear the old $service approval; if recording stays blocked, remove SteadyRec from System Settings > Privacy & Security and add it again"
+  done
 fi
 
 mkdir -p "$HOME/.local/bin"

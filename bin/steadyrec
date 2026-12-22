@@ -461,7 +461,7 @@ def mix_part(raw, work, ses, suffix):
     tracks = {"Microphone": levels(raw, 0), "System audio": levels(raw, 1)}
     ev = load_events(str(raw) + ".events.jsonl")
     switches = [e for e in ev if e["event"] == "mic_switch"]
-    gaps = [e for e in ev if e["event"] == "gap"]
+    gaps = [e for e in ev if e["event"] == "gap" and e["rel"] > 2]       # both tracks start a moment after the video
     problems = [e for e in ev if e["event"] in ("mic_dead", "mic_stalled", "mic_silent", "mic_none", "mic_error", "screen_error", "screen_stopped", "writer_failed")]
     stop_ev = next((e for e in ev if e["event"] == "stop"), {})
 
