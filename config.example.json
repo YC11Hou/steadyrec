@@ -1,0 +1,9 @@
+{
+  "output_dir": "~/Movies/SteadyRec",
+  "file_prefix": "Recording-",
+  "fps": 15,
+  "max_width": 1920,
+  "video_bitrate": 2500000,
+  "ignore_processes": [],
+  "folder_rules": []
+}

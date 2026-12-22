@@ -1,0 +1,11 @@
+# Personal settings stay local
+config.local.*
+
+# Build products and recordings
+build/
+__pycache__/
+*.mov
+*.mp4
+*.m4a
+*.wav
+.DS_Store

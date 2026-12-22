@@ -1,0 +1,48 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: sw_vers
+      - run: command -v ffmpeg || brew install --quiet ffmpeg
+      - run: ./install.sh --no-setup
+      - run: python3 tests/cli_test.py
+      - name: Start is refused with a clear message until macOS allows it
+        run: |
+          out=$("$HOME/.local/bin/steadyrec" start || true)
+          echo "$out"
+          grep -q '"ok": false' <<<"$out" && grep -q 'steadyrec setup' <<<"$out"
+
+  # Run by hand: shows what a new user sees when SteadyRec asks for its permissions.
+  permission-dialogs:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: command -v ffmpeg || brew install --quiet ffmpeg
+      - run: ./install.sh --no-setup
+      - run: |
+          mkdir shots
+          (bin/steadyrec setup > shots/setup.txt 2>&1 &)
+          sleep 8 && screencapture -x shots/1-first-dialog.png
+          osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to click button "Allow" of window 1' > shots/click.txt 2>&1 || true
+          sleep 5 && screencapture -x shots/2-second-dialog.png
+          cat shots/*.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: permission-dialogs
+          path: shots

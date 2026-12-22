@@ -1,0 +1,524 @@
+#!/usr/bin/env python3
+"""steadyrec: record the screen, your microphone and the sound your Mac plays, from the command line.
+
+  steadyrec setup             ask macOS for the Screen Recording and Microphone permissions
+  steadyrec start [--name N]  start recording
+  steadyrec name N            name the running recording, or the next one when idle (used once, expires after 24 h)
+  steadyrec stop              stop; mixing continues in the background
+  steadyrec status            what is running, or the last recording
+
+Every command prints one JSON line with "ok", "state" and "message", and exits 0 when "ok" is true.
+Settings: config.local.json next to config.example.json. Needs ffmpeg; no Python packages.
+"""
+import datetime as dt
+import fcntl
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import unicodedata
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DAEMON = ROOT / "build/SteadyRec.app/Contents/MacOS/steadyrecd"
+RUN = Path(os.environ.get("STEADYREC_RUN_DIR", Path.home() / "Library/Application Support/steadyrec"))
+CONFIG = Path(os.environ.get("STEADYREC_CONFIG", ROOT / "config.local.json"))
+REQ, STATUS, SUP = RUN / "request.json", RUN / "status.json", RUN / "supervisor.pid"
+SESSIONS, NEXT_NAME, PERMISSIONS = RUN / "sessions", RUN / "next_name.json", RUN / "permissions.json"
+NAME_TTL = 24 * 3600
+MAX_NAME_BYTES = 160        # a file name holds 255 bytes; leaves room for time, part and track suffixes
+OUTPUTS = (".mov", "-mic.m4a", "-system.m4a", "-report.md")
+DEFAULTS = {"output_dir": "~/Movies/SteadyRec", "file_prefix": "Recording-", "fps": 15, "max_width": 1920,
+            "video_bitrate": 2500000, "ignore_processes": [], "folder_rules": []}
+PANES = "System Settings > Privacy & Security"
+os.environ["PATH"] = os.environ.get("PATH", os.defpath) + ":/opt/homebrew/bin:/usr/local/bin"
+
+
+class ConfigError(Exception):
+    pass
+
+
+def config():
+    cfg = dict(DEFAULTS)
+    if CONFIG.exists():
+        try:
+            cfg.update(json.loads(CONFIG.read_text()))
+            for rule in cfg["folder_rules"]:
+                rule["folder"], [re.compile(p) for p in rule["match"]]
+        except (ValueError, KeyError, TypeError, re.error) as e:
+            raise ConfigError(f"{CONFIG} is not valid: {type(e).__name__}: {e}")
+    cfg["output_dir"] = os.path.expanduser(os.environ.get("STEADYREC_OUTPUT_DIR", cfg["output_dir"]))
+    return cfg
+
+
+def out(ok, **kw):
+    print(json.dumps({"ok": ok, **kw}, ensure_ascii=False))
+    return 0 if ok else 1
+
+
+def read_json(p):
+    try:
+        return json.loads(Path(p).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def write_json(p, data):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False))
+    tmp.replace(p)
+
+
+def alive(pid):
+    """PID is a running steadyrecd; a recycled pid of some other program does not count."""
+    try:
+        comm = subprocess.run(["ps", "-p", str(int(pid)), "-o", "comm="], capture_output=True, text=True).stdout
+        return int(pid) > 0 and Path(comm.strip()).name == DAEMON.name
+    except (TypeError, ValueError):
+        return False
+
+
+def sup_pid():
+    try:
+        pid = int(SUP.read_text().strip())
+        return pid if alive(pid) else None
+    except (OSError, ValueError):
+        return None
+
+
+def recording():
+    """Status of the running recording; also during the second in which a crashed recorder is being restarted."""
+    st = read_json(STATUS)
+    if st.get("state") != "recording" or not sup_pid():
+        return None
+    return st if alive(st.get("pid", 0)) or read_json(REQ).get("active") else None
+
+
+def set_request(**kw):
+    write_json(REQ, {**read_json(REQ), **kw})
+
+
+def plural(n, word):
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
+def length(seconds):
+    return plural(int(seconds), "second") if seconds < 60 else plural(int(seconds // 60), "minute")
+
+
+def mic_name(st):
+    return str(st.get("mic_device", "none")).split(" [")[0]
+
+
+# Permissions
+
+def permissions(ask=False):
+    PERMISSIONS.unlink(missing_ok=True)
+    RUN.mkdir(parents=True, exist_ok=True)
+    subprocess.run([str(DAEMON), "ask" if ask else "check"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    end = time.time() + (180 if ask else 5)
+    while time.time() < end:
+        got = read_json(PERMISSIONS)
+        if got:
+            return got
+        time.sleep(0.05)
+    return {}
+
+
+def missing(got):
+    return [label for key, label in (("screen", "Screen Recording"), ("microphone", "Microphone")) if not got.get(key)]
+
+
+def setup():
+    if not DAEMON.exists():
+        return out(False, state="error", message="The recorder is not built yet. Run ./install.sh first.")
+    lacking = missing(permissions())
+    if lacking:
+        print(f"Allow SteadyRec in the macOS dialogs, or switch it on under {PANES}. Needed: {', '.join(lacking)}.", file=sys.stderr)
+        lacking = missing(permissions(ask=True))
+        end = time.time() + 180
+        while lacking and time.time() < end:
+            time.sleep(2)
+            lacking = missing(permissions())
+    if lacking:
+        return out(False, state="error", missing=lacking, message=f"Still not allowed: {', '.join(lacking)}. Switch SteadyRec on under {PANES}, then run steadyrec setup again.")
+    return out(True, state="idle", message="Ready. Start with: steadyrec start")
+
+
+# Names and folders
+
+def clean_name(text):
+    s = unicodedata.normalize("NFC", str(text or ""))
+    s = re.sub(r'[/\\:*?"<>|]', "-", re.sub(r"[\x00-\x1f\x7f\s]+", " ", s))
+    s = re.sub(r"\.(mov|mp4)$", "", s.strip(), flags=re.I)
+    s = s.encode()[:MAX_NAME_BYTES].decode(errors="ignore").strip(" .")
+    return s if s.strip("- .") else ""
+
+
+def folder_for(name):
+    """Folder of the first rule with a pattern found in NAME, else output_dir."""
+    cfg = config()
+    for rule in cfg["folder_rules"]:
+        if name and any(re.search(p, name, re.I) for p in rule["match"]):
+            return Path(os.path.expanduser(rule["folder"]))
+    return Path(cfg["output_dir"])
+
+
+def next_name():
+    d = read_json(NEXT_NAME)
+    return d.get("name", "") if 0 <= time.time() - d.get("set_at", 0) < NAME_TTL else ""
+
+
+def session_path(sid):
+    return SESSIONS / f"{sid}.json"
+
+
+def session_of(raw):
+    """Session of a raw file (any part); rebuilt with the default name when its session file is missing."""
+    raw = Path(raw)
+    sid = re.sub(r"(-part\d+)?\.raw\.mov$", "", raw.name)
+    return read_json(session_path(sid)) or {"id": sid, "folder": str(raw.parent), "dest": str(raw.parent), "base": sid}
+
+
+def raws_of(ses):
+    pat = re.compile(re.escape(ses["id"]) + r"(?:-part(\d+))?\.raw\.mov")
+    folder = Path(ses["folder"])
+    found = [(int(m[1] or 1), p) for p in (folder.iterdir() if folder.is_dir() else []) if (m := pat.fullmatch(p.name))]
+    return sorted(found)
+
+
+def unfinished():
+    """Sessions whose recording ended without being mixed (crash, reboot, killed stop)."""
+    live = Path(read_json(REQ).get("out", "")).name if recording() else ""
+    found = [read_json(p) for p in sorted(SESSIONS.glob("*.json"))]
+    return [s for s in found if s.get("id") and not s.get("failed") and live != s["id"] + ".raw.mov"]
+
+
+def free_base(folder, name, sid, suffix=""):
+    """NAME if no file there and no other unfinished recording uses it, else NAME-<time of this recording>."""
+    def key(s):
+        return unicodedata.normalize("NFC", s).casefold()
+    taken = {key(p.name) for p in Path(folder).iterdir()} | {key(p.stem) for p in Path(folder).iterdir()}
+    for p in SESSIONS.glob("*.json"):
+        s = read_json(p)
+        if s.get("id") != sid and s.get("dest") == str(folder):
+            taken.add(key(s.get("base", "")))
+    stamp = m[0] if (m := re.search(r"\d{4}-\d\d-\d\d-\d{6}$", sid)) else sid
+    first = [name] if name == sid else [name, f"{name}-{stamp}"]
+    for base in first + [f"{first[-1]}-{n}" for n in range(2, 1000)]:
+        if key(base + suffix) not in taken and not any(key(base + suffix + o) in taken for o in OUTPUTS):
+            return base
+    raise RuntimeError("no free file name")
+
+
+def set_name(ses, name):
+    """Name and final folder together; the raw file stays where it is until it is mixed."""
+    dest = folder_for(name)
+    dest.mkdir(parents=True, exist_ok=True)
+    ses.update(name=name, dest=str(dest), base=free_base(dest, name or ses["id"], ses["id"]))
+    write_json(session_path(ses["id"]), ses)
+
+
+def product(ses):
+    return {"name": ses["base"], "file": str(Path(ses["dest"]) / (ses["base"] + ".mov"))}
+
+
+def renamed_note(ses):
+    return " (that name was taken, so the time was added)" if ses.get("name") and ses["base"] != ses["name"] else ""
+
+
+# Commands
+
+def spawn_post(ses):
+    raw = Path(ses["folder"]) / (ses["id"] + ".raw.mov")
+    with open(RUN / "post.log", "a") as log:
+        subprocess.Popen([sys.executable, __file__, "post", str(raw)], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+
+
+def start(name=""):
+    name = clean_name(name)
+    st = recording()
+    if st:
+        ses = session_of(st["file"])
+        if name:
+            set_name(ses, name)
+        return out(True, state="recording", **product(ses), message=f"Already recording ({length(st.get('seconds', 0))})."
+                   + (f" Named \"{ses['base']}\"{renamed_note(ses)}." if name else ""))
+    if not DAEMON.exists():
+        return out(False, state="error", message="The recorder is not built yet. Run ./install.sh first.")
+    if not shutil.which("ffmpeg"):
+        return out(False, state="error", message="ffmpeg not found. Run: brew install ffmpeg")
+    lacking = missing(permissions())
+    if lacking:
+        return out(False, state="error", missing=lacking, message=f"macOS has not allowed SteadyRec yet: {', '.join(lacking)}. Run: steadyrec setup")
+    cfg = config()
+    name = name or next_name()
+    folder = folder_for(name)
+    sid = (clean_name(cfg["file_prefix"] + "x")[:-1] or "Recording-") + dt.datetime.now().strftime("%Y-%m-%d-%H%M%S")
+    raw = folder / f"{sid}.raw.mov"
+    ses = {"id": sid, "folder": str(folder)}
+    set_name(ses, name)
+    STATUS.unlink(missing_ok=True)
+    set_request(out=str(raw), active=True, fps=cfg["fps"], maxWidth=cfg["max_width"], videoBitrate=cfg["video_bitrate"], ignore=cfg["ignore_processes"])
+    subprocess.run([str(DAEMON), "detach"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    for _ in range(40):
+        time.sleep(0.25)
+        st = read_json(STATUS)
+        if st.get("state") == "recording" and st.get("file") == str(raw):
+            NEXT_NAME.unlink(missing_ok=True)
+            p = product(ses)
+            return out(True, state="recording", **p, mic_device=st.get("mic_device"),
+                       message=f"Recording the screen, your microphone ({mic_name(st)}) and system audio. It will be saved to {p['file']}{renamed_note(ses)}.")
+        if st.get("state") == "error":
+            break
+    set_request(active=False)
+    if not raws_of(ses):
+        session_path(sid).unlink(missing_ok=True)
+    return out(False, state="error", message="Recording did not start: " + (read_json(STATUS).get("error") or "nothing was written within 10 seconds"))
+
+
+def name_cmd(text):
+    name = clean_name(text)
+    if not name:
+        return out(False, state="error", message="The name is empty; nothing was changed.")
+    st = recording()
+    if st:
+        ses = session_of(st["file"])
+        set_name(ses, name)
+        return out(True, state="recording", **product(ses), message=f"This recording is named \"{ses['base']}\"{renamed_note(ses)} and will be saved to {product(ses)['file']}.")
+    folder = folder_for(name)
+    write_json(NEXT_NAME, {"name": name, "set_at": time.time()})
+    free = not folder.is_dir() or free_base(folder, name, "") == name
+    return out(True, state="idle", name=name, folder=str(folder), file=str(folder / f"{name}.mov") if free else None,
+               message=f"The next recording will be named \"{name}\" and saved in {folder} (used once, within 24 hours)."
+               + ("" if free else " A file with that name exists, so the time will be added."))
+
+
+def stop():
+    st = read_json(STATUS)
+    pid = sup_pid()
+    set_request(active=False)
+    if not pid and not alive(st.get("pid", 0)):
+        left = unfinished()
+        for ses in left:
+            spawn_post(ses)
+        if left:
+            return out(True, state="idle", **product(left[-1]), message=f"Nothing is recording. Finishing {plural(len(left), 'interrupted recording')}: {', '.join(product(s)['file'] for s in left)}.")
+        return out(True, state="idle", name=None, file=None, message="Nothing is recording.")
+    for p in [pid, st.get("pid")]:
+        if p and alive(p):
+            try:
+                os.kill(int(p), signal.SIGINT)
+            except ProcessLookupError:      # it exited right after the check
+                pass
+    for _ in range(120):
+        time.sleep(0.25)
+        st = read_json(STATUS)
+        if st.get("state") in ("stopped", "error") and not sup_pid():
+            break
+    raw = st.get("file") or read_json(REQ).get("out", "")
+    ses = session_of(raw)
+    if st.get("state") != "stopped":
+        if not sup_pid() and not alive(st.get("pid", 0)) and raws_of(ses):
+            write_json(session_path(ses["id"]), {**ses, "keep_raw": True})
+            spawn_post(ses)
+        return out(False, state="error", **product(ses), message="Something went wrong while stopping. The original file is kept at " + raw)
+    for s in unfinished():
+        spawn_post(s)
+    p = product(ses)
+    return out(True, state="stopped", **p, seconds=st.get("seconds"),
+               message=f"Stopped after {length(st.get('seconds', 0))}. Mixing now; the video, both tracks and a report will be at {p['file']}{renamed_note(ses)}.")
+
+
+def status():
+    st = recording()
+    if st:
+        ses = session_of(st["file"])
+        return out(True, state="recording", **product(ses), seconds=st.get("seconds"), mic_device=st.get("mic_device"),
+                   message=f"Recording \"{ses['base']}\" for {length(st.get('seconds', 0))}. Microphone: {mic_name(st)}.")
+    last, nxt, left = read_json(RUN / "last_report.json"), next_name(), unfinished()
+    msg = "Nothing is recording." + (f" The next recording will be named \"{nxt}\" and saved in {folder_for(nxt)}." if nxt else "") \
+        + (f" {plural(len(left), 'recording')} still being mixed or interrupted; steadyrec stop finishes interrupted ones." if left else "") \
+        + (f" Last: {last['summary']}." if last.get("summary") else "")
+    return out(True, state="idle", name=Path(last["file"]).stem if last.get("file") else None, file=last.get("file"),
+               next_name=nxt or None, output_dir=config()["output_dir"], unfinished=len(left), message=msg, last=last or None)
+
+
+# Mixing and report
+
+def levels(path, stream):
+    """[(RMS dBFS, every sample is zero)] for each full second of one audio stream, measured by ffmpeg."""
+    chain = ("aformat=channel_layouts=mono,aresample=8000,asetnsamples=n=8000:p=0,astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=RMS_level+Peak_level,"
+             "ametadata=mode=print:file=-")
+    text = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-map", f"0:a:{stream}", "-af", chain, "-f", "null", os.devnull], capture_output=True, text=True).stdout
+    rms, peak = (re.findall(rf"Overall\.{k}_level=(\S+)", text) for k in ("RMS", "Peak"))
+    return [(max(float(r), -240.0) if r != "nan" else -240.0, p in ("-inf", "nan")) for r, p in zip(rms, peak)]
+
+
+def longest(mask):
+    best = cur = 0
+    for m in mask:
+        cur = cur + 1 if m else 0
+        best = max(best, cur)
+    return best
+
+
+def publish(work, ses, suffix):
+    """Move the finished files to their names; each name is created exclusively, so nothing existing is overwritten."""
+    folder = Path(ses["dest"])
+    while True:
+        base = free_base(folder, ses["base"], ses["id"], suffix) + suffix
+        made = []
+        try:
+            for o in OUTPUTS:
+                open(folder / (base + o), "x").close()
+                made.append(folder / (base + o))
+            break
+        except FileExistsError:
+            for p in made:
+                p.unlink()
+    for o in OUTPUTS[:3]:
+        (work / ("out" + o)).replace(folder / (base + o))
+    return folder / (base + ".mov")
+
+
+def post(raw):
+    """Mix every part of the recording RAW belongs to. One at a time; a second call for the same recording finds nothing left."""
+    raw = Path(raw)
+    RUN.mkdir(parents=True, exist_ok=True)
+    with open(RUN / "post.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        ses = session_of(raw)
+        st = recording()
+        if st and session_of(st["file"])["id"] == ses["id"]:
+            print(f"{raw.name}: still recording")
+            return 1
+        parts = [(n, p) for n, p in raws_of(ses) if Path(str(p) + ".events.jsonl").exists()] if raw.name.endswith(".raw.mov") else []
+        if not parts:
+            session_path(ses["id"]).unlink(missing_ok=True)
+            print(f"{raw.name}: no unprocessed recording of this tool")
+            return 0 if raw.name.endswith(".raw.mov") else 1
+        done, failed = [], []
+        for n, p in parts:
+            work = Path(ses["dest"]) / f".steadyrec-{p.name}.work"
+            shutil.rmtree(work, ignore_errors=True)
+            work.mkdir(parents=True)
+            try:
+                suffix = "" if n == 1 else f"-part{n}"
+                done.append(mix_part(p, work, ses, suffix))
+                name = done[-1]["name"]
+                ses["base"] = name[:-len(suffix)] if suffix else name     # later parts follow the name really used
+                write_json(session_path(ses["id"]), ses)
+            except Exception as e:
+                print(f"{p.name}: {type(e).__name__}: {e}")
+                failed.append(p.name)
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+        summary = "; ".join([d["summary"] for d in done] + [f"{f} could not be mixed, the original file is kept" for f in failed])
+        write_json(RUN / "last_report.json", {**(done[0] if done else {}), "summary": summary, "parts": [d["file"] for d in done]})
+        if failed:
+            write_json(session_path(ses["id"]), {**ses, "failed": failed})
+        else:
+            session_path(ses["id"]).unlink(missing_ok=True)
+        print(summary)
+        return 1 if failed else 0
+
+
+def load_events(path):
+    got = []
+    for line in open(path, errors="replace"):
+        try:
+            got.append(json.loads(line))
+        except ValueError:      # last line cut by a crash
+            pass
+    return got
+
+
+def clock(e):
+    return f"{int(e['rel'] // 60):02d}:{e['rel'] % 60:04.1f}"
+
+
+def mix_part(raw, work, ses, suffix):
+    mixed, mic_tmp, sys_tmp = (work / ("out" + o) for o in OUTPUTS[:3])
+    mix = ("[0:a:0]pan=stereo|c0=c0|c1=c0,dynaudnorm=f=250:g=15:m=12:p=0.9[m];"
+           "[0:a:1]dynaudnorm=f=250:g=15:m=12:p=0.9[s];[m][s]amix=inputs=2:normalize=0,alimiter=limit=0.95[mix]")
+    cmd = ["nice", "-n", "10", "ffmpeg", "-v", "error", "-y", "-i", str(raw), "-filter_complex", mix,
+           "-map", "0:v", "-map", "[mix]", "-map", "0:a:0", "-map", "0:a:1", "-c:v", "copy", "-c:a:0", "aac", "-b:a:0", "160k",
+           "-c:a:1", "copy", "-c:a:2", "copy", "-disposition:a:0", "default", "-disposition:a:1", "0", "-disposition:a:2", "0",
+           "-metadata:s:a:0", "title=Mix", "-metadata:s:a:1", "title=Microphone", "-metadata:s:a:2", "title=System audio",
+           "-tag:v", "hvc1", "-movflags", "+faststart", str(mixed),
+           "-map", "0:a:0", "-c", "copy", str(mic_tmp), "-map", "0:a:1", "-c", "copy", str(sys_tmp)]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.strip()[-500:])
+    dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(mixed)],
+                               capture_output=True, text=True).stdout or 0)
+    tracks = {"Microphone": levels(raw, 0), "System audio": levels(raw, 1)}
+    ev = load_events(str(raw) + ".events.jsonl")
+    switches = [e for e in ev if e["event"] == "mic_switch"]
+    gaps = [e for e in ev if e["event"] == "gap"]
+    problems = [e for e in ev if e["event"] in ("mic_dead", "mic_stalled", "mic_silent", "mic_none", "mic_error", "screen_error", "screen_stopped", "writer_failed")]
+    stop_ev = next((e for e in ev if e["event"] == "stop"), {})
+
+    final = publish(work, ses, suffix)
+    mic_m4a, sys_m4a, report = (final.with_name(final.stem + o) for o in OUTPUTS[1:])
+    share = {k: sum(db > -60 for db, _ in v) / max(len(v), 1) for k, v in tracks.items()}
+    lines = [
+        f"# {final.name}: recording report",
+        "",
+        f"Length {dur / 60:.1f} min; microphone switches {max(len(switches) - 1, 0)}; gaps over 0.25 s filled with silence {len(gaps)}; problems {len(problems)}.",
+        "",
+        "## 1. Coverage",
+        "",
+        "| Track | Seconds | With sound (above -60 dBFS) | Share | All-zero seconds | Longest all-zero run (s) | Median level (dBFS) |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for name, v in tracks.items():
+        zero = [z for _, z in v]
+        median = sorted(db for db, _ in v)[len(v) // 2] if v else -240
+        lines.append(f"| {name} | {len(v)} | {sum(db > -60 for db, _ in v)} | {share[name]:.0%} | {sum(zero)} | {longest(zero)} | {median:.0f} |")
+    lines += ["", "An all-zero second means the device delivered nothing at all. A quiet room still has background noise and is not all-zero.",
+              "", "## 2. Microphone timeline", ""]
+    lines += [f"{i}. {clock(e)} {e['from']} → {e['to']} ({e['reason']})" for i, e in enumerate(switches, 1)] or ["None."]
+    lines += ["", "## 3. Problems", ""]
+    lines += [f"{i}. {clock(e)} {e['event']} {e.get('dev', e.get('error', e.get('what', '')))}" for i, e in enumerate(problems, 1)] or ["None."]
+    lines += ["", "## 4. Files", "", f"1. Video (mixed track plays by default, both separate tracks included): {final.name}",
+              f"2. Microphone: {mic_m4a.name}", f"3. System audio: {sys_m4a.name}"]
+    report.write_text("\n".join(lines) + "\n")
+    summary = (f"{final.name}, {length(dur)}, microphone has sound {share['Microphone']:.0%} of the time, system audio {share['System audio']:.0%}, "
+               + plural(max(len(switches) - 1, 0), "microphone switch").replace("switchs", "switches"))
+    if not ses.get("keep_raw") and abs(dur - len(tracks["Microphone"])) < 3 and final.stat().st_size > 0:
+        logs = RUN / "logs"
+        logs.mkdir(exist_ok=True)
+        shutil.move(str(raw) + ".events.jsonl", str(logs / raw.name.replace(".raw.mov", ".events.jsonl")))
+        raw.unlink()
+    return {"name": final.stem, "file": str(final), "report": str(report), "summary": summary,
+            "mic_coverage": share["Microphone"], "system_coverage": share["System audio"], "stop": stop_ev}
+
+
+def main():
+    cmd, *args = sys.argv[1:] or ["status"]
+    try:
+        if cmd in ("-h", "--help", "help"):
+            print(__doc__.strip())
+            return 0
+        if cmd == "start" and (not args or args[0] == "--name" and len(args) == 2 or len(args) == 1 and args[0].startswith("--name=")):
+            return start(args[-1][len("--name="):] if args and args[0].startswith("--name=") else args[-1] if args else "")
+        if cmd == "name" and len(args) == 1:
+            return name_cmd(args[0])
+        if cmd == "post" and len(args) == 1:
+            return post(args[0])
+        if cmd in ("setup", "stop", "status") and not args:
+            return {"setup": setup, "stop": stop, "status": status}[cmd]()
+    except ConfigError as e:
+        return out(False, state="error", message=str(e))
+    return out(False, state="error", message="Usage: steadyrec setup | start [--name NAME] | name NAME | stop | status")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
