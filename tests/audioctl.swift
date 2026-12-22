@@ -107,7 +107,7 @@ case "multi-output":
     guard let d = find(args[2], kAudioObjectPropertyScopeOutput) else { print("no device"); exit(1) }
     var ua = addr(kAudioDevicePropertyDeviceUID); var uid: Unmanaged<CFString>?; var usz = UInt32(8)
     AudioObjectGetPropertyData(d, &ua, 0, nil, &usz, &uid)
-    let desc: [String: Any] = [kAudioAggregateDeviceNameKey: args[1], kAudioAggregateDeviceUIDKey: "steadyrec-test-output", kAudioAggregateDeviceIsStackedKey: 1,
+    let desc: [String: Any] = [kAudioAggregateDeviceNameKey: args[1], kAudioAggregateDeviceUIDKey: "steadyrec-test-" + args[1], kAudioAggregateDeviceIsStackedKey: 1,
                                kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: uid!.takeRetainedValue() as String]]]
     var made: AudioObjectID = 0
     let st = AudioHardwareCreateAggregateDevice(desc as CFDictionary, &made)

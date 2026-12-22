@@ -11,11 +11,13 @@ $ steadyrec start --name "Design review"
 $ steadyrec stop
 ```
 
-@@CHART@@
+![Timeline of a 54-second test. SteadyRec follows every microphone switch; screencapture stays on the first microphone.](docs/switching.svg)
+
+<sub>Measured on macOS 27.0.1 with loopback devices as microphones. With the lid closed, the built-in microphone is off, so SteadyRec stayed on mic A. Details in [Measured](#4-measured).</sub>
 
 ## 1. Install
 
-You need a Mac with Apple silicon and macOS 14.4 or later. Tested on macOS 15, 26 and 27; macOS 14 should work but has not been tested.
+You need a Mac with Apple silicon and macOS 14.4 or later. Recording is tested on macOS 27. Every change is also built and checked on macOS 15 and 26, without a real recording. macOS 14 is untested.
 
 ```bash
 xcode-select --install        # Swift compiler, skip if you have Xcode
@@ -32,7 +34,7 @@ cd steadyrec
 | Screen Recording | The screen and the sound your Mac plays |
 | Microphone | Your voice |
 
-If you closed a dialog, switch SteadyRec on in **System Settings > Privacy & Security**, then run `steadyrec setup`.
+If your shell does not find `steadyrec`, add `~/.local/bin` to your `PATH`; `install.sh` prints the line to add. If you closed a dialog, switch SteadyRec on in **System Settings > Privacy & Security**, then run `steadyrec setup`.
 
 ## 2. Use
 
@@ -65,7 +67,27 @@ Existing files are never overwritten. If the name is taken, the time is added.
 
 ## 4. Measured
 
-@@TABLE@@
+`tests/switch_test.py` plays a different tone into each of three microphones and a fourth tone as system audio, switches devices during the recording, and checks every 20 ms of the finished file. `--baseline` repeats it with the recorder built into macOS, `screencapture -v -g`. Results from macOS 27.0.1 on a MacBook Air:
+
+| During the recording | SteadyRec: selected mic recorded | SteadyRec: longest mic silence | SteadyRec: system audio recorded | `screencapture`: selected mic recorded |
+|---|---|---|---|---|
+| Start on mic A | 100% | 0 ms | 100% | 100% |
+| Switch to mic B | 99.7% | 0 ms | 100% | 0% |
+| Switch back to mic A | 99.7% | 0 ms | 100% | 100% |
+| Built-in mic selected, lid closed | stays on mic A | 0 ms | 100% | stays on mic A |
+| An app uses mic C, default stays A | 84.8% | 0 ms | 100% | 0% |
+| Switch the output device | 99.1% | 0 ms | 92.6% ¹ | 0% |
+| All CPU cores busy | 98.7% | 0 ms | 91.7% ¹ | 100% |
+| Switch mics every 0.8 s | not measured | 0 ms | 100% | not measured |
+
+¹ The player went silent for 1.0 second each time the output changed. The loopback device shows the same pause, so it is not a gap in the recording.
+
+How to read it:
+
+1. The first 0.6 seconds after each switch are left out of the percentages. Below 100% means the old microphone was still being recorded while the new one started. For mic C it also includes the last second, when the app had already let go of it.
+2. `screencapture` had no silence either: it kept recording mic A, whatever was selected.
+3. SteadyRec used 4.2% of one CPU core on average, 9.1% at most, not counting the encoding macOS does in hardware.
+4. The microphones here are loopback devices. The test does not cover unplugging a real headset or losing a Bluetooth connection.
 
 ## 5. Settings
 
@@ -104,12 +126,13 @@ SteadyRec itself contains no AI and never connects to the network.
 1. It records the main display only.
 2. All system audio lands on one track, including music and notification sounds.
 3. A Bluetooth headset may lower its own sound quality while its microphone is on. SteadyRec records what the headset delivers.
-4. If a microphone fails without a system event, up to about 3 seconds can pass before SteadyRec leaves it.
-5. If macOS cuts the power or crashes, the last few seconds may be missing. The next `steadyrec stop` finishes the file.
-6. macOS shows its own recording indicator, and may ask from time to time whether SteadyRec may keep recording the screen.
-7. The permissions belong to one exact build. After an update that changes the recorder, `install.sh` asks for them again.
-8. The app stays inside the cloned folder. If you move the folder, run `install.sh` again.
-9. Intel Macs are not supported.
+4. A switch takes about a second. Until the new microphone delivers sound, the old one is still recorded.
+5. If a microphone fails without a system event, up to about 3 seconds can pass before SteadyRec leaves it.
+6. If macOS cuts the power or crashes, the last few seconds may be missing. The next `steadyrec stop` finishes the file.
+7. macOS shows its own recording indicator, and may ask from time to time whether SteadyRec may keep recording the screen.
+8. The permissions belong to one exact build. After an update that changes the recorder, `install.sh` asks for them again.
+9. The app stays inside the cloned folder. If you move the folder, run `install.sh` again.
+10. Intel Macs are not supported.
 
 ## 8. Recording other people
 

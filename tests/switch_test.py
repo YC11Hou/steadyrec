@@ -8,7 +8,7 @@ default devices are restored at the end. Do not run it during a call: the defaul
 
 Usage: switch_test.py [--baseline]    --baseline records the same scenario with macOS `screencapture -v -g`
 Needs numpy and three loopback devices (brew install blackhole-2ch blackhole-16ch blackhole-64ch). Other devices:
-STEADYREC_TEST_DEVICES="mic A,mic B,mic C" (mic A must be able to be the default output); results go to STEADYREC_TEST_DIR (/tmp/steadyrec-test).
+STEADYREC_TEST_DEVICES="mic A,mic B,mic C"; results go to STEADYREC_TEST_DIR (/tmp/steadyrec-test).
 """
 import json
 import os
@@ -27,8 +27,9 @@ CLI = str(ROOT / "bin/steadyrec")
 OUT = Path(os.environ.get("STEADYREC_TEST_DIR", "/tmp/steadyrec-test"))
 DEVICES = os.environ.get("STEADYREC_TEST_DEVICES", "BlackHole 2ch,BlackHole 16ch,BlackHole 64ch").split(",")
 A, B, C = zip(DEVICES[:3], (400, 650, 900))
-OUT1, OUT2 = DEVICES[0], "SteadyRec test output"
-REMOTE, SR, FRAME, PHASE, PRESENT = 1500, 48000, 960, 6.0, -45
+OUT1, OUT2 = "SteadyRec test output 1", "SteadyRec test output 2"      # temporary, silent, on top of mic A's device
+REMOTE, SR, FRAME, PHASE = 1500, 48000, 960, 6.0
+PRESENT, REMOTE_PRESENT = -45, -75          # dBFS; macOS itself may turn the default output down, so its level is reported too
 RAPID, LOAD = "Switch every 0.8 s", "All CPU cores busy"
 
 
@@ -124,9 +125,11 @@ def run(baseline):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"sine={REMOTE}:r={SR}:d={length + 30}", "-af", "volume=2dB", "-ac", "2", str(remote)], check=True)
     players = []
     try:
+        players = [subprocess.Popen([str(CTL), "multi-output", out, A[0], str(length + 25)]) for out in (OUT1, OUT2)]
+        time.sleep(1.5)
         switch("output", OUT1)
         switch("input", A[0])
-        players = [subprocess.Popen([str(CTL), "multi-output", OUT2, OUT1, str(length + 25)])] + [subprocess.Popen([str(CTL), "tone", d, str(hz), str(length + 25), "-20"]) for d, hz in (A, B, C)] + [subprocess.Popen(["afplay", str(remote)])]
+        players += [subprocess.Popen([str(CTL), "tone", d, str(hz), str(length + 25), "-20"]) for d, hz in (A, B, C)] + [subprocess.Popen(["afplay", str(remote)])]
         time.sleep(1.5)
         if baseline:
             path = OUT / f"baseline-{int(time.time())}.mov"
@@ -135,14 +138,17 @@ def run(baseline):
             marks, cpu = scenario(plan, time.time() - 1, {"screencapture", "replayd", "screencaptureui"})
             rec.wait(timeout=60)
         else:
-            r = json.loads(subprocess.run([CLI, "start"], capture_output=True, text=True, env=env).stdout)
-            if not r["ok"]:
-                sys.exit(r["message"])
             run_dir = Path(env["STEADYREC_RUN_DIR"])
             try:
+                r = json.loads(subprocess.run([CLI, "start"], capture_output=True, text=True, env=env).stdout)
+                if not r["ok"]:
+                    sys.exit(r["message"])
                 marks, cpu = scenario(plan, json.loads((run_dir / "status.json").read_text())["t0_epoch"], {"steadyrecd"})
             finally:
-                path = Path(json.loads(subprocess.run([CLI, "stop"], capture_output=True, text=True, env=env).stdout)["file"])
+                ended = json.loads(subprocess.run([CLI, "stop"], capture_output=True, text=True, env=env).stdout)
+            if ended["state"] != "stopped":
+                sys.exit(ended["message"])
+            path = Path(ended["file"])
             for _ in range(240):
                 if (run_dir / "last_report.json").exists():
                     break
@@ -170,7 +176,8 @@ def timeline(levels, first, last):
 def analyse(path, marks, cpu, baseline):
     n = audio_streams(path)
     mic = decode(path, 0 if baseline else 1)          # finished SteadyRec file: 0 mix, 1 microphone, 2 system audio
-    remote = tone_level(decode(path, 0 if baseline else 2), REMOTE) > PRESENT
+    remote_level = tone_level(decode(path, 0 if baseline else 2), REMOTE)
+    remote = remote_level > REMOTE_PRESENT
     levels = [tone_level(mic, hz) for _, hz in (A, B, C)]
     tones = {hz: level > PRESENT for (_, hz), level in zip((A, B, C), levels)}
     voice = np.logical_or.reduce(list(tones.values()))
@@ -191,7 +198,7 @@ def analyse(path, marks, cpu, baseline):
     return {"recorder": "screencapture -v -g" if baseline else "SteadyRec", "macos": macos, "audio_streams": n, "phases": rows,
             "expected": [[round(t - marks[0][0], 2), round(after[0] - marks[0][0], 2), wanted.get(want), name] for (t, name, want), after in zip(marks, marks[1:])],
             "heard": timeline(levels, first, last),
-            "overall": {"any_mic_pct": share(voice[whole]), "system_audio_pct": share(remote[whole])},
+            "overall": {"any_mic_pct": share(voice[whole]), "system_audio_pct": share(remote[whole]), "system_audio_dbfs": round(float(np.median(remote_level[whole])), 1)},
             "cpu_pct_of_one_core": {"mean": round(float(cores.mean()), 1), "max": round(float(cores.max()), 1)}}
 
 

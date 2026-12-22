@@ -744,17 +744,18 @@ struct Main {
         hb.resume()
 
         let stopSem = DispatchSemaphore(value: 0)
+        var signalSources: [DispatchSourceSignal] = []
         for sig in [SIGINT, SIGTERM] {
             signal(sig, SIG_IGN)
             let src = DispatchSource.makeSignalSource(signal: sig, queue: DispatchQueue.global(qos: .userInitiated))
             src.setEventHandler { stopSem.signal() }
             src.resume()
-            objc_setAssociatedObject(writer, "sig\(sig)", src, .OBJC_ASSOCIATION_RETAIN)
+            signalSources.append(src)
         }
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
             DispatchQueue.global().async { stopSem.wait(); c.resume() }
         }
-        hb.cancel()
+        withExtendedLifetime(signalSources) { hb.cancel() }
         await screen.stop()
         mic.shutdown()
         let done = DispatchSemaphore(value: 0)

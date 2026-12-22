@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 938 262" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-label="Which microphone each recorder kept while the selected microphone changed">
+<rect width="100%" height="100%" rx="10" fill="#ffffff"/>
+<text x="24" y="36" font-size="17" font-weight="700" fill="#191919">You switch microphones. Does the recording follow?</text>
+<text x="24" y="77" font-size="14" font-weight="600" fill="#191919">Microphone in use</text>
+<text x="24" y="94" font-size="12" fill="#666666">what the test selected</text>
+<rect x="215.0" y="62" width="108.2" height="34" rx="4" fill="#257de0"/>
+<text x="269.1" y="84" font-size="13" font-weight="600" text-anchor="middle" fill="#ffffff">Mic A</text>
+<rect x="325.2" y="62" width="101.9" height="34" rx="4" fill="#f47230"/>
+<text x="376.2" y="84" font-size="13" font-weight="600" text-anchor="middle" fill="#ffffff">Mic B</text>
+<rect x="429.1" y="62" width="96.3" height="34" rx="4" fill="#257de0"/>
+<text x="477.3" y="84" font-size="13" font-weight="600" text-anchor="middle" fill="#ffffff">Mic A</text>
+<rect x="527.4" y="62" width="98.1" height="34" rx="4" fill="#e4e4e4"/>
+<text x="576.4" y="84" font-size="13" font-weight="600" text-anchor="middle" fill="#666666">Lid closed</text>
+<rect x="627.5" y="62" width="96.5" height="34" rx="4" fill="#00b894"/>
+<text x="675.7" y="84" font-size="13" font-weight="600" text-anchor="middle" fill="#ffffff">Mic C</text>
+<rect x="726.0" y="62" width="97.0" height="34" rx="4" fill="#f47230"/>
+<text x="774.5" y="84" font-size="13" font-weight="600" text-anchor="middle" fill="#ffffff">Mic B</text>
+<rect x="825.0" y="62" width="88.0" height="34" rx="4" fill="#257de0"/>
+<text x="869.0" y="84" font-size="13" font-weight="600" text-anchor="middle" fill="#ffffff">Mic A</text>
+<text x="24" y="139" font-size="14" font-weight="600" fill="#191919">SteadyRec</text>
+<text x="24" y="156" font-size="12" fill="#666666">microphone heard in the file</text>
+<rect x="215.0" y="124" width="116.2" height="34" rx="4" fill="#257de0"/>
+<text x="273.1" y="146" font-size="13" font-weight="600" text-anchor="middle" fill="#ffffff">Mic A</text>
+<rect x="333.2" y="124" width="102.0" height="34" rx="4" fill="#f47230"/>
+<text x="384.2" y="146" font-size="13" font-weight="600" text-anchor="middle" fill="#ffffff">Mic B</text>
+<rect x="437.3" y="124" width="204.3" height="34" rx="4" fill="#257de0"/>
+<text x="539.4" y="146" font-size="13" font-weight="600" text-anchor="middle" fill="#ffffff">Mic A</text>
+<rect x="643.6" y="124" width="74.0" height="34" rx="4" fill="#00b894"/>
+<text x="680.5" y="146" font-size="13" font-weight="600" text-anchor="middle" fill="#ffffff">Mic C</text>
+<rect x="719.5" y="124" width="12.9" height="34" rx="4" fill="#257de0"/>
+<rect x="734.5" y="124" width="97.7" height="34" rx="4" fill="#f47230"/>
+<text x="783.3" y="146" font-size="13" font-weight="600" text-anchor="middle" fill="#ffffff">Mic B</text>
+<rect x="834.1" y="124" width="78.9" height="34" rx="4" fill="#257de0"/>
+<text x="873.6" y="146" font-size="13" font-weight="600" text-anchor="middle" fill="#ffffff">Mic A</text>
+<text x="24" y="201" font-size="14" font-weight="600" fill="#191919">screencapture -v -g</text>
+<text x="24" y="218" font-size="12" fill="#666666">microphone heard in the file</text>
+<rect x="215.0" y="186" width="698.0" height="34" rx="4" fill="#257de0"/>
+<text x="564.0" y="208" font-size="13" font-weight="600" text-anchor="middle" fill="#ffffff">Mic A</text>
+<text x="214.0" y="242" font-size="12" fill="#666666" text-anchor="middle">0 s</text>
+<text x="342.8" y="242" font-size="12" fill="#666666" text-anchor="middle">10 s</text>
+<text x="471.5" y="242" font-size="12" fill="#666666" text-anchor="middle">20 s</text>
+<text x="600.3" y="242" font-size="12" fill="#666666" text-anchor="middle">30 s</text>
+<text x="729.1" y="242" font-size="12" fill="#666666" text-anchor="middle">40 s</text>
+<text x="857.9" y="242" font-size="12" fill="#666666" text-anchor="middle">50 s</text>
+</svg>

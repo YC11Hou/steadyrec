@@ -29,8 +29,8 @@ def lane(y, title, note, spans, total, label=True):
         x, w = LEFT + a / total * WIDTH, (b - a) / total * WIDTH
         out.append(f'<rect x="{x + 1:.1f}" y="{y}" width="{max(w - 2, 0.5):.1f}" height="{BAR}" rx="{4 if w > 12 else 0}" fill="{COLORS[mic]}"/>')
         if label and w > 26:
-            text = f"Mic {mic}" if mic and w > 52 else mic or ""
-            out.append(f'<text x="{x + w / 2:.1f}" y="{y + 22}" font-size="13" font-weight="600" text-anchor="middle" fill="#ffffff">{text}</text>')
+            text = "Lid closed" if mic is None else f"Mic {mic}" if w > 52 else mic
+            out.append(f'<text x="{x + w / 2:.1f}" y="{y + 22}" font-size="13" font-weight="600" text-anchor="middle" fill="{"#ffffff" if mic else "#666666"}">{text}</text>')
     return out
 
 
@@ -40,7 +40,7 @@ def main(ours, base, target):
     end = next((e[0] for e in ours["expected"] if e[3].startswith("Switch every")), keep[-1][1])
     cut = [p for p in ours["expected"] if p[0] < end]
     asked = merged([[a, min(b, end), m] for a, b, m, _ in cut])
-    height = 74 + 3 * ROW + 26
+    height = 62 + 2 * ROW + BAR + 22 + 20
 
     def heard(r):
         return merged([[a, min(b, end), m] for a, b, m in r["heard"] if a < end])
@@ -51,7 +51,7 @@ def main(ours, base, target):
     body += lane(62 + ROW, "SteadyRec", "microphone heard in the file", heard(ours), end)
     body += lane(62 + 2 * ROW, "screencapture -v -g", "microphone heard in the file", heard(base), end)
     y = 62 + 2 * ROW + BAR + 22
-    body += [f'<text x="{LEFT + s / end * WIDTH:.1f}" y="{y}" font-size="12" fill="#666666" text-anchor="{"start" if s == 0 else "middle"}">{s} s</text>' for s in range(0, int(end) + 1, 10)]
+    body += [f'<text x="{LEFT + s / end * WIDTH:.1f}" y="{y}" font-size="12" fill="#666666" text-anchor="middle">{s} s</text>' for s in range(0, int(end) + 1, 10)]
     open(target, "w").write("\n".join(body + ["</svg>"]) + "\n")
 
 
